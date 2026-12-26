@@ -411,6 +411,40 @@ impl Constraints {
         true
     }
 
+    /// Valid rows over the touched parameters only, or None once `budget`
+    /// search steps are spent or the count overflows.
+    fn count_touched(&self, budget: u64) -> Option<u64> {
+        let mut partial = vec![NONE; self.sizes.len()];
+        let mut steps = 0u64;
+        self.count_from(&mut partial, &mut steps, budget)
+    }
+
+    fn count_from(&self, partial: &mut Vec<usize>, steps: &mut u64, budget: u64) -> Option<u64> {
+        *steps += 1;
+        if *steps > budget {
+            return None;
+        }
+        // Branch only on the next unset touched parameter: a requirement fills
+        // the values it forces, so each valid row is reached exactly once.
+        let Some(&p) = self.touched.iter().find(|&&p| partial[p] == NONE) else {
+            return Some(u64::from(self.row_valid(partial)));
+        };
+        let mut total = 0u64;
+        for v in 0..self.sizes[p] {
+            if let Some(added) = self.extend(partial, p, v) {
+                for &(q, w) in &added {
+                    partial[q] = w;
+                }
+                let found = self.count_from(partial, steps, budget);
+                for &(q, _) in &added {
+                    partial[q] = NONE;
+                }
+                total = total.checked_add(found?)?;
+            }
+        }
+        Some(total)
+    }
+
     fn can_complete(&mut self, assignments: &[Assignment]) -> bool {
         let mut row = vec![NONE; self.sizes.len()];
         for &(p, v) in assignments {
@@ -604,6 +638,21 @@ impl Engine {
             return Err(Error::NoValidAssignments);
         }
         Ok(())
+    }
+
+    /// How many rows are valid under the constraints: every combination the
+    /// model allows, so a run with this many rows is exhaustive. None when
+    /// counting would take more than `budget` search steps (it is counted in
+    /// steps, not time, so the answer never depends on the machine) or the
+    /// count doesn't fit in a u64.
+    pub fn count_valid_rows(&self, budget: u64) -> Option<u64> {
+        let free = (0..self.model.sizes.len())
+            .filter(|&p| !self.constraints.is_touched[p])
+            .try_fold(1u64, |total, p| total.checked_mul(self.model.sizes[p] as u64))?;
+        if !self.constraints.any() {
+            return Some(free);
+        }
+        self.constraints.count_touched(budget)?.checked_mul(free)
     }
 
     pub fn generate(&mut self, options: &Options) -> Result<Generated, Error> {

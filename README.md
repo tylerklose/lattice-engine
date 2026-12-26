@@ -38,7 +38,7 @@ Constraints are given as four primitives, which the Lattice packages compile sch
 - `higher_order`: when every antecedent holds, the forbidden assignment may not.
 - `forced`: assignment sets that must appear together in some row.
 
-`Engine` answers feasibility questions about a model: `feasibility()` reports the first impossible forced interaction or an unsatisfiable model, and `can_complete()` says whether a partial assignment fits in some valid row. Malformed models are returned as `Error::InvalidInput`, never a panic.
+`Engine` answers feasibility questions about a model: `feasibility()` reports the first impossible forced interaction or an unsatisfiable model, and `can_complete()` says whether a partial assignment fits in some valid row. `count_valid_rows(budget)` counts the rows valid under the constraints (the whole input space a run can cover, so a run with that many rows is exhaustive), or returns `None` if that would take more than `budget` search steps. The budget is in steps, so the answer is the same on every machine. Malformed models are returned as `Error::InvalidInput`, never a panic.
 
 ## Command line
 
