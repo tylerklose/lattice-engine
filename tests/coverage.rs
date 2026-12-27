@@ -302,13 +302,23 @@ fn valid_row_count_matches_brute_force_on_random_models() {
             }
         }
         for _ in 0..pick(rng, 2) {
-            let (a, b, f) = (any_assignment(rng, &sizes), any_assignment(rng, &sizes), any_assignment(rng, &sizes));
+            let (a, b, f) = (
+                any_assignment(rng, &sizes),
+                any_assignment(rng, &sizes),
+                any_assignment(rng, &sizes),
+            );
             if a.0 != b.0 && a.0 != f.0 && b.0 != f.0 {
                 model.higher_order.push((vec![a, b], f));
             }
         }
-        let Ok(engine) = Engine::new(model.clone()) else { continue };
-        assert_eq!(engine.count_valid_rows(1_000_000), Some(brute_count(&model)), "{model:?}");
+        let Ok(engine) = Engine::new(model.clone()) else {
+            continue;
+        };
+        assert_eq!(
+            engine.count_valid_rows(1_000_000),
+            Some(brute_count(&model)),
+            "{model:?}"
+        );
         checked += 1;
     }
     assert!(checked > 150, "only {checked} random models were well-formed");
@@ -322,7 +332,10 @@ fn valid_row_count_gives_up_past_its_budget() {
     assert_eq!(engine.count_valid_rows(10), None);
     assert_eq!(engine.count_valid_rows(1_000_000), Some(brute_count(&model)));
     // Unconstrained models need no search, whatever the budget.
-    assert_eq!(Engine::new(plain(&[10; 12], 2)).unwrap().count_valid_rows(0), Some(10u64.pow(12)));
+    assert_eq!(
+        Engine::new(plain(&[10; 12], 2)).unwrap().count_valid_rows(0),
+        Some(10u64.pow(12))
+    );
     assert_eq!(Engine::new(plain(&[1000; 7], 2)).unwrap().count_valid_rows(0), None);
 }
 
@@ -338,7 +351,13 @@ fn forced_rows_survive_pruning_whatever_the_seed() {
         vec![(0, 3), (1, 1), (2, 0), (3, 2), (4, 1)],
     ];
     for seed in [7, 13, 23, 24] {
-        check(&model, &Options { seed, ..Options::default() });
+        check(
+            &model,
+            &Options {
+                seed,
+                ..Options::default()
+            },
+        );
     }
 }
 
@@ -353,9 +372,9 @@ fn every_feasible_forced_set_appears_for_any_seed() {
         let mut model = plain(&sizes, 2);
         for _ in 0..1 + pick(4) {
             let mut set: Vec<Assignment> = Vec::new();
-            for p in 0..count {
+            for (p, &size) in sizes.iter().enumerate() {
                 if pick(2) == 0 {
-                    set.push((p, pick(sizes[p])));
+                    set.push((p, pick(size)));
                 }
             }
             if set.len() < 2 {
@@ -364,7 +383,13 @@ fn every_feasible_forced_set_appears_for_any_seed() {
             model.forced.push(set);
         }
         for seed in 0..50 {
-            check(&model, &Options { seed, ..Options::default() });
+            check(
+                &model,
+                &Options {
+                    seed,
+                    ..Options::default()
+                },
+            );
         }
     }
 }
