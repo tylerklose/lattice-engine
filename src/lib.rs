@@ -729,7 +729,8 @@ fn build(model: &Model, constraints: &mut Constraints, options: &Options) -> Res
         }
         rows.push(row);
     }
-    let rows = prune(rows, &coverage);
+    let built = rows.clone();
+    let rows = prune(rows, &coverage, &model.forced);
     let space = shrink::Space::new(&model.sizes, &coverage.combos, &coverage.strides, need);
     let rows = if options.shrink_steps > 0 {
         let valid = |row: &[usize]| constraints.row_valid(row);
@@ -745,6 +746,16 @@ fn build(model: &Model, constraints: &mut Constraints, options: &Options) -> Res
     } else {
         rows
     };
+    // A forced interaction must be in the output whatever the seed. Prune and shrink both keep the last row
+    // holding each one; this puts back the row built for it should any step ever lose one.
+    let mut rows = rows;
+    for forced in &model.forced {
+        if !rows.iter().any(|row| holds(row, forced)) {
+            if let Some(row) = built.iter().find(|row| holds(row, forced)) {
+                rows.push(row.clone());
+            }
+        }
+    }
     let (rows, new_coverage) = shrink::order_by_coverage(&space, rows);
     Ok(Generated {
         rows,
@@ -753,8 +764,17 @@ fn build(model: &Model, constraints: &mut Constraints, options: &Options) -> Res
     })
 }
 
-/// Drops rows whose every tuple another row also covers, last row first.
-fn prune(rows: Vec<Vec<usize>>, coverage: &Coverage) -> Vec<Vec<usize>> {
+fn holds(row: &[usize], set: &[Assignment]) -> bool {
+    set.iter().all(|&(p, v)| row[p] == v)
+}
+
+/// Drops rows whose every tuple another row also covers, last row first, but never the last row holding a
+/// forced interaction.
+fn prune(rows: Vec<Vec<usize>>, coverage: &Coverage, forced: &[Vec<Assignment>]) -> Vec<Vec<usize>> {
+    let mut holders: Vec<usize> = forced
+        .iter()
+        .map(|f| rows.iter().filter(|row| holds(row, f)).count())
+        .collect();
     let mut counts: HashMap<(usize, usize), usize> = HashMap::new();
     let keys: Vec<Vec<(usize, usize)>> = rows
         .iter()
@@ -771,8 +791,12 @@ fn prune(rows: Vec<Vec<usize>>, coverage: &Coverage) -> Vec<Vec<usize>> {
     }
     let mut keep = vec![true; rows.len()];
     for r in (0..rows.len()).rev() {
-        if keys[r].iter().all(|key| counts[key] > 1) {
+        let held: Vec<usize> = (0..forced.len()).filter(|&f| holds(&rows[r], &forced[f])).collect();
+        if keys[r].iter().all(|key| counts[key] > 1) && held.iter().all(|&f| holders[f] > 1) {
             keep[r] = false;
+            for &f in &held {
+                holders[f] -= 1;
+            }
             for key in &keys[r] {
                 *counts.get_mut(key).unwrap() -= 1;
             }

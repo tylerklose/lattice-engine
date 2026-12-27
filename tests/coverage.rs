@@ -325,3 +325,46 @@ fn valid_row_count_gives_up_past_its_budget() {
     assert_eq!(Engine::new(plain(&[10; 12], 2)).unwrap().count_valid_rows(0), Some(10u64.pow(12)));
     assert_eq!(Engine::new(plain(&[1000; 7], 2)).unwrap().count_valid_rows(0), None);
 }
+
+#[test]
+fn forced_rows_survive_pruning_whatever_the_seed() {
+    // Found in a real session: with seeds 13, 23 and 24 this model lost the forced set {p0=0, p3=2, p4=1},
+    // because pruning dropped the only row holding it once other rows covered all its pairs.
+    let mut model = plain(&[4, 2, 4, 3, 4], 2);
+    model.forced = vec![
+        vec![(0, 2), (2, 3), (3, 1), (4, 3)],
+        vec![(0, 3), (1, 0), (2, 1)],
+        vec![(0, 0), (3, 2), (4, 1)],
+        vec![(0, 3), (1, 1), (2, 0), (3, 2), (4, 1)],
+    ];
+    for seed in [7, 13, 23, 24] {
+        check(&model, &Options { seed, ..Options::default() });
+    }
+}
+
+#[test]
+fn every_feasible_forced_set_appears_for_any_seed() {
+    // Property: random models with overlapping, partial forced sets; every forced set appears, every seed.
+    let mut rng = SplitMix64::new(9359);
+    let mut pick = |n: usize| (rng.next_u64() % n as u64) as usize;
+    for _ in 0..40 {
+        let count = 3 + pick(4);
+        let sizes: Vec<usize> = (0..count).map(|_| 2 + pick(3)).collect();
+        let mut model = plain(&sizes, 2);
+        for _ in 0..1 + pick(4) {
+            let mut set: Vec<Assignment> = Vec::new();
+            for p in 0..count {
+                if pick(2) == 0 {
+                    set.push((p, pick(sizes[p])));
+                }
+            }
+            if set.len() < 2 {
+                set = vec![(0, pick(sizes[0])), (1, pick(sizes[1]))];
+            }
+            model.forced.push(set);
+        }
+        for seed in 0..50 {
+            check(&model, &Options { seed, ..Options::default() });
+        }
+    }
+}
