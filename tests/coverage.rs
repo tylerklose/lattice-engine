@@ -1,7 +1,7 @@
 //! Brute-force checks: every row is valid, every valid tuple is covered, every
 //! forced set appears, and the coverage counts add up.
 
-use lattice_engine::{Assignment, Model, Options, generate};
+use lattice_engine::{Assignment, Engine, Model, Options, SplitMix64, generate};
 
 fn combos(n: usize, k: usize) -> Vec<Vec<usize>> {
     if k == 0 {
@@ -245,4 +245,126 @@ fn can_complete_answers_partial_assignments() {
     assert_eq!(engine.can_complete(&[(0, 2), (1, 0)]), Ok(false));
     assert_eq!(engine.can_complete(&[(0, 0), (0, 1)]), Ok(false));
     assert!(matches!(engine.can_complete(&[(3, 0)]), Err(Error::InvalidInput(_))));
+}
+
+fn brute_count(model: &Model) -> u64 {
+    all_rows(&model.sizes).iter().filter(|row| valid(model, row)).count() as u64
+}
+
+fn counted(model: &Model) -> Option<u64> {
+    Engine::new(model.clone()).unwrap().count_valid_rows(1_000_000)
+}
+
+#[test]
+fn valid_row_count_matches_brute_force() {
+    assert_eq!(counted(&plain(&[3, 3, 3, 3], 2)), Some(81));
+    let mut model = plain(&[3, 2, 2, 2, 2, 2], 2);
+    model.invalid_pairs = vec![((0, 2), (3, 1))];
+    model.requires = vec![((4, 1), (3, 0)), ((3, 0), (4, 1))];
+    model.higher_order = vec![(vec![(0, 2), (1, 1)], (2, 0))];
+    assert_eq!(counted(&model), Some(brute_count(&model)));
+
+    // A conditional parameter: `n/a` (value 0) exactly when the gate is off.
+    let mut gated = plain(&[2, 3, 4], 2);
+    gated.requires = vec![((0, 0), (2, 0))];
+    gated.invalid_pairs = vec![((0, 1), (2, 0))];
+    assert_eq!(counted(&gated), Some(3 + 3 * 3));
+    assert_eq!(counted(&gated), Some(brute_count(&gated)));
+}
+
+fn pick(rng: &mut SplitMix64, n: usize) -> usize {
+    (rng.next_u64() % n as u64) as usize
+}
+
+fn any_assignment(rng: &mut SplitMix64, sizes: &[usize]) -> Assignment {
+    let p = pick(rng, sizes.len());
+    (p, pick(rng, sizes[p]))
+}
+
+#[test]
+fn valid_row_count_matches_brute_force_on_random_models() {
+    let rng = &mut SplitMix64::new(7);
+    let mut checked = 0;
+    for _ in 0..200 {
+        let params = 2 + pick(rng, 4);
+        let sizes: Vec<usize> = (0..params).map(|_| 1 + pick(rng, 4)).collect();
+        let mut model = plain(&sizes, 2);
+        for _ in 0..pick(rng, 4) {
+            let (a, b) = (any_assignment(rng, &sizes), any_assignment(rng, &sizes));
+            if a.0 != b.0 {
+                model.invalid_pairs.push((a, b));
+            }
+        }
+        for _ in 0..pick(rng, 3) {
+            let (a, b) = (any_assignment(rng, &sizes), any_assignment(rng, &sizes));
+            if a.0 != b.0 {
+                model.requires.push((a, b));
+            }
+        }
+        for _ in 0..pick(rng, 2) {
+            let (a, b, f) = (any_assignment(rng, &sizes), any_assignment(rng, &sizes), any_assignment(rng, &sizes));
+            if a.0 != b.0 && a.0 != f.0 && b.0 != f.0 {
+                model.higher_order.push((vec![a, b], f));
+            }
+        }
+        let Ok(engine) = Engine::new(model.clone()) else { continue };
+        assert_eq!(engine.count_valid_rows(1_000_000), Some(brute_count(&model)), "{model:?}");
+        checked += 1;
+    }
+    assert!(checked > 150, "only {checked} random models were well-formed");
+}
+
+#[test]
+fn valid_row_count_gives_up_past_its_budget() {
+    let mut model = plain(&[4; 8], 2);
+    model.invalid_pairs = vec![((0, 0), (1, 0))];
+    let engine = Engine::new(model.clone()).unwrap();
+    assert_eq!(engine.count_valid_rows(10), None);
+    assert_eq!(engine.count_valid_rows(1_000_000), Some(brute_count(&model)));
+    // Unconstrained models need no search, whatever the budget.
+    assert_eq!(Engine::new(plain(&[10; 12], 2)).unwrap().count_valid_rows(0), Some(10u64.pow(12)));
+    assert_eq!(Engine::new(plain(&[1000; 7], 2)).unwrap().count_valid_rows(0), None);
+}
+
+#[test]
+fn forced_rows_survive_pruning_whatever_the_seed() {
+    // Found in a real session: with seeds 13, 23 and 24 this model lost the forced set {p0=0, p3=2, p4=1},
+    // because pruning dropped the only row holding it once other rows covered all its pairs.
+    let mut model = plain(&[4, 2, 4, 3, 4], 2);
+    model.forced = vec![
+        vec![(0, 2), (2, 3), (3, 1), (4, 3)],
+        vec![(0, 3), (1, 0), (2, 1)],
+        vec![(0, 0), (3, 2), (4, 1)],
+        vec![(0, 3), (1, 1), (2, 0), (3, 2), (4, 1)],
+    ];
+    for seed in [7, 13, 23, 24] {
+        check(&model, &Options { seed, ..Options::default() });
+    }
+}
+
+#[test]
+fn every_feasible_forced_set_appears_for_any_seed() {
+    // Property: random models with overlapping, partial forced sets; every forced set appears, every seed.
+    let mut rng = SplitMix64::new(9359);
+    let mut pick = |n: usize| (rng.next_u64() % n as u64) as usize;
+    for _ in 0..40 {
+        let count = 3 + pick(4);
+        let sizes: Vec<usize> = (0..count).map(|_| 2 + pick(3)).collect();
+        let mut model = plain(&sizes, 2);
+        for _ in 0..1 + pick(4) {
+            let mut set: Vec<Assignment> = Vec::new();
+            for p in 0..count {
+                if pick(2) == 0 {
+                    set.push((p, pick(sizes[p])));
+                }
+            }
+            if set.len() < 2 {
+                set = vec![(0, pick(sizes[0])), (1, pick(sizes[1]))];
+            }
+            model.forced.push(set);
+        }
+        for seed in 0..50 {
+            check(&model, &Options { seed, ..Options::default() });
+        }
+    }
 }

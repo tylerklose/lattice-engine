@@ -411,6 +411,40 @@ impl Constraints {
         true
     }
 
+    /// Valid rows over the touched parameters only, or None once `budget`
+    /// search steps are spent or the count overflows.
+    fn count_touched(&self, budget: u64) -> Option<u64> {
+        let mut partial = vec![NONE; self.sizes.len()];
+        let mut steps = 0u64;
+        self.count_from(&mut partial, &mut steps, budget)
+    }
+
+    fn count_from(&self, partial: &mut Vec<usize>, steps: &mut u64, budget: u64) -> Option<u64> {
+        *steps += 1;
+        if *steps > budget {
+            return None;
+        }
+        // Branch only on the next unset touched parameter: a requirement fills
+        // the values it forces, so each valid row is reached exactly once.
+        let Some(&p) = self.touched.iter().find(|&&p| partial[p] == NONE) else {
+            return Some(u64::from(self.row_valid(partial)));
+        };
+        let mut total = 0u64;
+        for v in 0..self.sizes[p] {
+            if let Some(added) = self.extend(partial, p, v) {
+                for &(q, w) in &added {
+                    partial[q] = w;
+                }
+                let found = self.count_from(partial, steps, budget);
+                for &(q, _) in &added {
+                    partial[q] = NONE;
+                }
+                total = total.checked_add(found?)?;
+            }
+        }
+        Some(total)
+    }
+
     fn can_complete(&mut self, assignments: &[Assignment]) -> bool {
         let mut row = vec![NONE; self.sizes.len()];
         for &(p, v) in assignments {
@@ -606,6 +640,21 @@ impl Engine {
         Ok(())
     }
 
+    /// How many rows are valid under the constraints: every combination the
+    /// model allows, so a run with this many rows is exhaustive. None when
+    /// counting would take more than `budget` search steps (it is counted in
+    /// steps, not time, so the answer never depends on the machine) or the
+    /// count doesn't fit in a u64.
+    pub fn count_valid_rows(&self, budget: u64) -> Option<u64> {
+        let free = (0..self.model.sizes.len())
+            .filter(|&p| !self.constraints.is_touched[p])
+            .try_fold(1u64, |total, p| total.checked_mul(self.model.sizes[p] as u64))?;
+        if !self.constraints.any() {
+            return Some(free);
+        }
+        self.constraints.count_touched(budget)?.checked_mul(free)
+    }
+
     pub fn generate(&mut self, options: &Options) -> Result<Generated, Error> {
         self.feasibility()?;
         build(&self.model, &mut self.constraints, options)
@@ -680,7 +729,8 @@ fn build(model: &Model, constraints: &mut Constraints, options: &Options) -> Res
         }
         rows.push(row);
     }
-    let rows = prune(rows, &coverage);
+    let built = rows.clone();
+    let rows = prune(rows, &coverage, &model.forced);
     let space = shrink::Space::new(&model.sizes, &coverage.combos, &coverage.strides, need);
     let rows = if options.shrink_steps > 0 {
         let valid = |row: &[usize]| constraints.row_valid(row);
@@ -696,6 +746,16 @@ fn build(model: &Model, constraints: &mut Constraints, options: &Options) -> Res
     } else {
         rows
     };
+    // A forced interaction must be in the output whatever the seed. Prune and shrink both keep the last row
+    // holding each one; this puts back the row built for it should any step ever lose one.
+    let mut rows = rows;
+    for forced in &model.forced {
+        if !rows.iter().any(|row| holds(row, forced)) {
+            if let Some(row) = built.iter().find(|row| holds(row, forced)) {
+                rows.push(row.clone());
+            }
+        }
+    }
     let (rows, new_coverage) = shrink::order_by_coverage(&space, rows);
     Ok(Generated {
         rows,
@@ -704,8 +764,17 @@ fn build(model: &Model, constraints: &mut Constraints, options: &Options) -> Res
     })
 }
 
-/// Drops rows whose every tuple another row also covers, last row first.
-fn prune(rows: Vec<Vec<usize>>, coverage: &Coverage) -> Vec<Vec<usize>> {
+fn holds(row: &[usize], set: &[Assignment]) -> bool {
+    set.iter().all(|&(p, v)| row[p] == v)
+}
+
+/// Drops rows whose every tuple another row also covers, last row first, but never the last row holding a
+/// forced interaction.
+fn prune(rows: Vec<Vec<usize>>, coverage: &Coverage, forced: &[Vec<Assignment>]) -> Vec<Vec<usize>> {
+    let mut holders: Vec<usize> = forced
+        .iter()
+        .map(|f| rows.iter().filter(|row| holds(row, f)).count())
+        .collect();
     let mut counts: HashMap<(usize, usize), usize> = HashMap::new();
     let keys: Vec<Vec<(usize, usize)>> = rows
         .iter()
@@ -722,8 +791,12 @@ fn prune(rows: Vec<Vec<usize>>, coverage: &Coverage) -> Vec<Vec<usize>> {
     }
     let mut keep = vec![true; rows.len()];
     for r in (0..rows.len()).rev() {
-        if keys[r].iter().all(|key| counts[key] > 1) {
+        let held: Vec<usize> = (0..forced.len()).filter(|&f| holds(&rows[r], &forced[f])).collect();
+        if keys[r].iter().all(|key| counts[key] > 1) && held.iter().all(|&f| holders[f] > 1) {
             keep[r] = false;
+            for &f in &held {
+                holders[f] -= 1;
+            }
             for key in &keys[r] {
                 *counts.get_mut(key).unwrap() -= 1;
             }
