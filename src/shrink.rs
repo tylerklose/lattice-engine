@@ -93,6 +93,7 @@ impl<'a, 'b> State<'a, 'b> {
             stamp: vec![0; space.combos.len()],
             stamp_now: 0,
         };
+        #[allow(clippy::needless_range_loop)] // the indexes are the tuple ids
         for c in 0..space.combos.len() {
             for index in 0..space.need[c].len() {
                 if space.need[c][index] {
