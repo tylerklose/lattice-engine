@@ -694,6 +694,7 @@ fn build(model: &Model, constraints: &mut Constraints, options: &Options) -> Res
     let mut seeds: std::collections::VecDeque<Vec<Assignment>> = model.forced.iter().cloned().collect();
 
     loop {
+        let is_seed = !seeds.is_empty();
         let (start, starts) = if let Some(forced) = seeds.pop_front() {
             (forced.clone(), vec![forced])
         } else {
@@ -724,7 +725,8 @@ fn build(model: &Model, constraints: &mut Constraints, options: &Options) -> Res
             return Err(Error::InvalidRow(row));
         }
         let newly = coverage.cover_row(&row);
-        if newly == 0 && seeds.is_empty() {
+        // A forced row may repeat pairs earlier rows already cover; any other row must add one.
+        if newly == 0 && !is_seed {
             return Err(Error::RowCoveredNothing);
         }
         rows.push(row);

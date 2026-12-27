@@ -366,7 +366,7 @@ fn every_feasible_forced_set_appears_for_any_seed() {
     // Property: random models with overlapping, partial forced sets; every forced set appears, every seed.
     let mut rng = SplitMix64::new(9359);
     let mut pick = |n: usize| (rng.next_u64() % n as u64) as usize;
-    for _ in 0..40 {
+    for _ in 0..200 {
         let count = 3 + pick(4);
         let sizes: Vec<usize> = (0..count).map(|_| 2 + pick(3)).collect();
         let mut model = plain(&sizes, 2);
@@ -382,7 +382,7 @@ fn every_feasible_forced_set_appears_for_any_seed() {
             }
             model.forced.push(set);
         }
-        for seed in 0..50 {
+        for seed in 0..15 {
             check(
                 &model,
                 &Options {
@@ -391,5 +391,22 @@ fn every_feasible_forced_set_appears_for_any_seed() {
                 },
             );
         }
+    }
+}
+
+#[test]
+fn a_forced_row_that_adds_no_new_pairs_is_kept() {
+    // Every full row of a 2x2x2 model is forced, so the later ones repeat pairs already covered.
+    let mut model = plain(&[2, 2, 2], 2);
+    model.forced = all_rows(&model.sizes)
+        .into_iter()
+        .map(|row| row.into_iter().enumerate().collect())
+        .collect();
+    for seed in 0..20 {
+        let options = Options {
+            seed,
+            ..Options::default()
+        };
+        assert_eq!(check(&model, &options), 8);
     }
 }
